@@ -1,0 +1,112 @@
+name: build
+on: [push, workflow_dispatch]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Generate sources
+        run: |
+          mkdir -p app/src/main/assets app/src/main/java/ir/depth/timeout
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  maven { url 'https://api.xposed.info/' }
+              }
+          }
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'ir.depth.timeout'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'ir.depth.timeout'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          dependencies { compileOnly 'de.robv.android.xposed:api:82' }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="DepthTimeout">
+                  <meta-data android:name="xposedmodule" android:value="true" />
+                  <meta-data android:name="xposeddescription" android:value="Longer depth effect timeout" />
+                  <meta-data android:name="xposedminversion" android:value="82" />
+              </application>
+          </manifest>
+          EOF
+
+          echo 'ir.depth.timeout.Main' > app/src/main/assets/xposed_init
+
+          cat > app/src/main/java/ir/depth/timeout/Main.java <<'EOF'
+          package ir.depth.timeout;
+
+          import java.util.concurrent.FutureTask;
+          import java.util.concurrent.TimeUnit;
+
+          import de.robv.android.xposed.IXposedHookLoadPackage;
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XposedBridge;
+          import de.robv.android.xposed.XposedHelpers;
+          import de.robv.android.xposed.callbacks.XC_LoadPackage;
+
+          public class Main implements IXposedHookLoadPackage {
+              private static final String TARGET =
+                      "com.miui.keyguard.editor.utils.segment.ImageSegmentHandler";
+              private static final long TIMEOUT_MS = 30000L;
+
+              @Override
+              public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
+                  if (!"com.miui.aod".equals(lpparam.packageName)) return;
+
+                  XposedHelpers.findAndHookMethod(FutureTask.class, "get",
+                          long.class, TimeUnit.class, new XC_MethodHook() {
+                      @Override
+                      protected void beforeHookedMethod(MethodHookParam param) {
+                          for (StackTraceElement e : Thread.currentThread().getStackTrace()) {
+                              if (!e.getClassName().startsWith(TARGET)) continue;
+                              long ms = ((TimeUnit) param.args[1]).toMillis((Long) param.args[0]);
+                              if (ms < TIMEOUT_MS) {
+                                  param.args[0] = TIMEOUT_MS;
+                                  param.args[1] = TimeUnit.MILLISECONDS;
+                                  XposedBridge.log("DepthTimeout: " + ms + " -> " + TIMEOUT_MS);
+                              }
+                              return;
+                          }
+                      }
+                  });
+                  XposedBridge.log("DepthTimeout: hook installed");
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DepthTimeout
+          path: app/build/outputs/apk/debug/app-debug.apk
+          
